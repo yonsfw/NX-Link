@@ -14,6 +14,16 @@ final class NXModel: ObservableObject {
 
     private let camera = CameraClient()
 
+    /// Addresses of photos already saved to Photos. Kept between launches, so "Save New" skips them.
+    private var savedKeys: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "savedKeys") ?? [])
+
+    private func key(_ photo: NXPhoto) -> String { "\(photo.fullURL)" }
+
+    private func markSaved(_ photo: NXPhoto) {
+        savedKeys.insert(key(photo))
+        UserDefaults.standard.set(Array(savedKeys), forKey: "savedKeys")
+    }
+
     func connect() {
         Task {
             busy = true
@@ -22,9 +32,9 @@ final class NXModel: ObservableObject {
                 status = "Connecting…"
                 photos = try await camera.listPhotos()
                 selected = []
-                saved = []
+                saved = Set(photos.filter { savedKeys.contains(key($0)) }.map(\.id))
                 progress = [:]
-                status = "\(photos.count) items on camera"
+                status = "\(photos.count) items on camera, \(allSelectable.count) not saved yet"
             } catch {
                 status = error.localizedDescription
             }
@@ -46,11 +56,13 @@ final class NXModel: ObservableObject {
             for photo in chosen {
                 progress[photo.id] = 0
                 do {
-                    try await camera.saveToPhotos(photo) { fraction in
-                        Task { @MainActor in self.progress[photo.id] = fraction }
+                    let id = photo.id
+                    try await camera.saveToPhotos(photo) { [weak self] fraction in
+                        Task { @MainActor in self?.progress[id] = fraction }
                     }
                     progress[photo.id] = nil
                     saved.insert(photo.id)
+                    markSaved(photo)
                     selected.remove(photo.id)
                     count += 1
                     status = "Saved \(count) of \(chosen.count)"
@@ -62,6 +74,16 @@ final class NXModel: ObservableObject {
             }
             status = "Saved \(count) to Photos"
         }
+    }
+
+    /// Selects every photo that isn't saved yet, then saves them.
+    func saveNew() {
+        guard !allSelectable.isEmpty else {
+            status = "Nothing new to save."
+            return
+        }
+        selected = Set(allSelectable.map(\.id))
+        saveSelected()
     }
 
     /// Photos and videos that aren't saved yet.
@@ -118,6 +140,10 @@ struct ContentView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Save \(model.selected.count)", action: model.saveSelected)
                         .disabled(model.busy || model.saving || model.selected.isEmpty)
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Save New", action: model.saveNew)
+                        .disabled(model.busy || model.saving || model.allSelectable.isEmpty)
                 }
                 ToolbarItem(placement: .bottomBar) {
                     let everythingSelected = model.allSelectable.allSatisfy { model.selected.contains($0.id) }
